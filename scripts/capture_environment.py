@@ -39,6 +39,10 @@ def get_git_commit() -> str:
     return run_cmd("git rev-parse --short HEAD") or "N/A"
 
 
+def get_git_remote() -> str:
+    return run_cmd("git remote get-url origin") or "N/A"
+
+
 def get_key_packages() -> dict:
     """Get versions of commonly used ML packages."""
     packages = [
@@ -58,12 +62,27 @@ def get_key_packages() -> dict:
     return result
 
 
+def save_git_patch(output_dir: Path):
+    try:
+        result = subprocess.run(
+            ["git", "diff", "HEAD"],
+            capture_output=True, text=True, timeout=30,
+        )
+        if result.stdout.strip():
+            (output_dir / "uncommitted.patch").write_text(result.stdout)
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def capture_environment() -> dict:
     return {
         "gpu": get_gpu_info(),
         "cuda_version": get_cuda_version(),
         "python_version": sys.version.split()[0],
         "key_packages": get_key_packages(),
+        "git_remote": get_git_remote(),
         "git_commit": get_git_commit(),
         "captured_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -82,7 +101,11 @@ def main():
     with open(output_path, "w") as f:
         yaml.dump(env, f, default_flow_style=False, sort_keys=False, allow_unicode=True)
 
+    has_patch = save_git_patch(output_path.parent)
+
     print(f"Environment captured → {output_path}")
+    if has_patch:
+        print(f"Uncommitted changes saved → {output_path.parent / 'uncommitted.patch'}")
 
 
 if __name__ == "__main__":

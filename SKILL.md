@@ -49,8 +49,10 @@ A skill for running controlled experiments with checkpoint/resume, automatic ana
 ```
 experiment_name/
 ├── base_config.yaml          # Baseline configuration
+├── pipeline.py               # Shared pipeline script (Claude-generated)
 ├── result_meta.yaml          # Defines expected result format
 ├── environment.yaml          # Environment snapshot (auto-captured)
+├── uncommitted.patch         # Git diff vs HEAD (auto-captured, may be absent)
 ├── summary.yaml              # Aggregated results from all runs
 ├── analysis.md               # Claude's analysis report
 ├── run_001_methodA_scene01/
@@ -65,6 +67,10 @@ experiment_name/
 
 ### Key Rules
 
+- `pipeline.py` is **shared** across all runs in an experiment. It lives at the experiment root, never per-run.
+- Pipeline differences (e.g., method A vs method B) are expressed as **config fields** (e.g., `method: colmap` vs `method: vggt_guided`), and `pipeline.py` dispatches via if/else. This ensures all differences reduce to config differences.
+- If a pipeline variant cannot be expressed as a config choice, **solidify it into a named branch in pipeline.py first** (add if/else + config field), then run the experiment. Never allow pipeline.py to differ between runs.
+- `pipeline.py` is **Claude-generated** at experiment design time based on the user's intent and the project's available operators. It is saved for reproducibility.
 - `config.yaml` is the **pure program input**, never polluted with experiment metadata.
 - `run_meta.yaml` is Claude's management info, decoupled from program input.
 - All run directories are created at design phase, before any execution.
@@ -141,10 +147,12 @@ python_version: "3.10.12"
 key_packages:
   torch: "2.1.0"
   numpy: "1.24.3"
+git_remote: git@github.com:user/repo.git
 git_commit: a3f2b1c
-random_seed: 42
 captured_at: 2026-02-10T10:00:00
 ```
+
+Also auto-captures `uncommitted.patch` (git diff vs HEAD) to the experiment root for traceability without requiring a commit.
 
 ### summary.yaml
 
@@ -223,6 +231,7 @@ Extract from the user's description:
 ### Step 2: Design & Confirm
 
 Generate and present to the user:
+- `pipeline.py` draft — Claude generates this based on the user's intent and the project's available operators. Pipeline/method selection is expressed as config dispatch (if/else on a config field), so all runs share the same `pipeline.py`.
 - `base_config.yaml` draft
 - `result_meta.yaml` draft
 - Full list of runs with names and diff_from_base
@@ -232,32 +241,33 @@ Generate and present to the user:
 
 ### Step 3: Preflight Check
 
-Before creating the experiment, validate the program interface:
-1. Run the program with a minimal config to verify it accepts `--config` and `--output_dir`.
-2. Check that the program outputs `result.yaml` and `log.txt` in the output directory.
-3. Verify that `result.yaml` contains all keys defined in `result_meta.yaml`.
+Since `pipeline.py` is Claude-generated, the preflight validates that the **project operators** work correctly:
+1. Run `pipeline.py` with one representative config (e.g., first run's config) in a temporary directory.
+2. Verify the pipeline completes without error and produces `result.yaml`.
+3. Check that `result.yaml` contains all keys defined in `result_meta.yaml`.
 
 **If preflight fails, report to the user clearly:**
-- What failed
-- What the program actually output vs what was expected
-- Ask the user how to fix (change program or adapt experiment config)
+- What failed (import error, runtime error, missing metrics, etc.)
+- The actual error message or output vs what was expected
+- Suggest fix: adjust config, fix operator, or adapt pipeline.py
 
 **Do not proceed until preflight passes.**
 
 ### Step 4: Setup
 
 1. Create the experiment directory.
-2. Run `scripts/capture_environment.py` → `environment.yaml`.
-3. Create ALL run directories with `config.yaml` and `run_meta.yaml` (status: pending).
+2. Write `pipeline.py` to experiment root (shared by all runs).
+3. Run `scripts/capture_environment.py` → `environment.yaml` + `uncommitted.patch`.
+4. Create ALL run directories with `config.yaml` and `run_meta.yaml` (status: pending).
 
 ### Step 5: Execute
 
 For each run where `result.yaml` does not exist:
 
 1. Update `run_meta.yaml` status to `running`, record `started_at`.
-2. Launch program in background:
+2. Launch the shared `pipeline.py` from the experiment root in background:
    ```bash
-   python run.py --config run_xxx/config.yaml --output_dir run_xxx/ > run_xxx/log.txt 2>&1 &
+   python experiment_name/pipeline.py --config run_xxx/config.yaml --output_dir run_xxx/ > run_xxx/log.txt 2>&1 &
    echo $! > run_xxx/pid
    ```
 3. Monitor: periodically check if process is alive via `kill -0 $(cat pid)`.
